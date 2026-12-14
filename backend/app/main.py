@@ -1,24 +1,14 @@
-#Point d'entrée et de configuration du backend FastAPI
-from contextlib import asynccontextmanager
-
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from . import models  # noqa: F401  (nécessaire pour que la table soit connue)
-from .database import Base, engine, get_db
+from .database import get_db
 from .routers import admin, auth, projects
 
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Au démarrage : crée les tables qui n'existent pas encore
-    Base.metadata.create_all(bind=engine)
-    yield
-
-
-app = FastAPI(title="Shipyard", lifespan=lifespan)
+# Les tables ne sont plus créées ici : c'est Alembic qui s'en charge
+# (commande : alembic -c app/alembic.ini upgrade head).
+app = FastAPI(title="Shipyard")
 
 # Autorise le frontend (port 5173) à appeler le backend (port 8000)
 app.add_middleware(

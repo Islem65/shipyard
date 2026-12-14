@@ -29,3 +29,5 @@ bcrypt
 #permet à FastAPI de vérifier qu’un email a un format valide.
 email-validator
 PyJWT
+alembic
+alembic
