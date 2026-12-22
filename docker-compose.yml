@@ -39,7 +39,27 @@ services:
     depends_on:
       db:
         condition: service_healthy
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    #vérifie que Redis fonctionne correctement.
+    healthcheck:
+    #demande à Redis de répondre à un PING. Si tout fonctionne, Redis répond PONG.
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
+  worker:
+    extends:
+      service: backend
+    command: celery -A app.worker.celery_app worker --loglevel=info
+    ports: !reset []
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 volumes:
   postgres_data:
   

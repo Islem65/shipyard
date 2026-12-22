@@ -1,38 +1,61 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { getMe, getToken, logout, type User } from '../services/api'
+import Field from '../components/Field'
+import Toast from '../components/Toast'
+import {
+  createProject,
+  deleteProject,
+  getMe,
+  getProjects,
+  getToken,
+  logout,
+  type Project,
+  type ProjectStatus,
+  type User,
+} from '../services/api'
 
 /* ------------------------------------------------------------------ */
-/*  Données de démonstration (les vrais déploiements viendront plus tard) */
+/*  Statuts                                                             */
 /* ------------------------------------------------------------------ */
 
-type Status = 'online' | 'building' | 'failed'
-type Filter = 'all' | Status
+type Filter = 'all' | ProjectStatus
 
-type Project = {
-  name: string
-  repo: string
-  stack: string
-  url: string
-  status: Status
-  when: string
-}
-
-const projects: Project[] = [
-  { name: 'site-html', repo: 'demo/site-html', stack: 'HTML statique', url: 'site-html.shipyard.app', status: 'online', when: 'il y a 2 h' },
-  { name: 'api-python', repo: 'demo/api-python', stack: 'Python · FastAPI', url: 'api-python.shipyard.app', status: 'building', when: 'en cours' },
-  { name: 'app-node', repo: 'demo/app-node', stack: 'Node.js', url: 'app-node.shipyard.app', status: 'failed', when: 'hier' },
-]
-
-const statusInfo: Record<Status, { label: string; dot: string; pill: string }> = {
+const statusInfo: Record<ProjectStatus, { label: string; dot: string; pill: string }> = {
+  pending: { label: 'En attente', dot: 'bg-muted', pill: 'border-line bg-surface-2 text-muted' },
   online: { label: 'En ligne', dot: 'bg-ok', pill: 'border-ok/30 bg-ok/10 text-ok' },
   building: { label: 'Build en cours', dot: 'bg-amber-400 animate-pulse', pill: 'border-amber-400/30 bg-amber-400/10 text-amber-300' },
   failed: { label: 'Échec', dot: 'bg-red-400', pill: 'border-red-400/30 bg-red-400/10 text-red-300' },
 }
 
-const dayLabels = ['lun', 'mar', 'mer', 'jeu', 'ven', 'sam', 'dim']
-const dayNames = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche']
-const deploysPerDay = [2, 4, 3, 6, 5, 9, 7]
+const NAME_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/
+const GITHUB_RE = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?(\.git)?\/?$/
+
+// "https://github.com/sara/mon-site.git" -> "sara/mon-site"
+function repoLabel(url: string): string {
+  return url.replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/$/, '')
+}
+
+// Compte les projets créés chacun des 7 derniers jours (jour local)
+function lastSevenDays(projects: Project[]) {
+  const days = []
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date()
+    d.setHours(0, 0, 0, 0)
+    d.setDate(d.getDate() - i)
+    const next = new Date(d)
+    next.setDate(next.getDate() + 1)
+    const count = projects.filter((p) => {
+      const t = new Date(p.created_at).getTime()
+      return t >= d.getTime() && t < next.getTime()
+    }).length
+    days.push({
+      label: d.toLocaleDateString('fr-FR', { weekday: 'short' }).replace('.', ''),
+      name: d.toLocaleDateString('fr-FR', { weekday: 'long' }),
+      count,
+    })
+  }
+  return days
+}
 
 const logLines: { time: string; tag: string; text: string; tone: 'muted' | 'accent' | 'ok' }[] = [
   { time: '14:02:11', tag: 'git', text: 'Clonage de github.com/demo/api-python', tone: 'muted' },
@@ -64,6 +87,7 @@ const paths = {
   logout: 'M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4 M16 17l5-5-5-5 M21 12H9',
   x: 'M6 6l12 12 M18 6L6 18',
   plus: 'M12 5v14 M5 12h14',
+  shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
 }
 
 function Icon({ name, className = 'h-[18px] w-[18px]' }: { name: keyof typeof paths; className?: string }) {
@@ -78,46 +102,35 @@ function Icon({ name, className = 'h-[18px] w-[18px]' }: { name: keyof typeof pa
 /*  Petits graphiques                                                   */
 /* ------------------------------------------------------------------ */
 
-function Spark({ data, color }: { data: number[]; color: string }) {
-  const w = 84
-  const h = 28
-  const max = Math.max(...data)
-  const min = Math.min(...data)
-  const span = max - min || 1
-  const pts = data.map((v, i) => `${(i / (data.length - 1)) * w},${h - 3 - ((v - min) / span) * (h - 6)}`)
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="h-7 w-[84px]" aria-hidden="true">
-      <polyline points={pts.join(' ')} fill="none" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
+type DayPoint = { label: string; name: string; count: number }
 
-function ActivityChart() {
+function ActivityChart({ days }: { days: DayPoint[] }) {
   const [hover, setHover] = useState<number | null>(null)
-  const active = hover ?? deploysPerDay.length - 1
+  const active = hover ?? days.length - 1
   const W = 600
   const H = 190
   const padX = 20
   const padTop = 16
   const padBottom = 10
-  const max = 10
-  const step = (W - padX * 2) / (deploysPerDay.length - 1)
+  const biggest = Math.max(...days.map((d) => d.count))
+  const max = Math.max(4, biggest % 2 === 0 ? biggest : biggest + 1)
+  const step = (W - padX * 2) / (days.length - 1)
   const x = (i: number) => padX + i * step
   const y = (v: number) => H - padBottom - (v / max) * (H - padTop - padBottom)
-  const line = deploysPerDay.map((v, i) => `${i === 0 ? 'M' : 'L'}${x(i)},${y(v)}`).join(' ')
-  const area = `${line} L${x(deploysPerDay.length - 1)},${H - padBottom} L${x(0)},${H - padBottom} Z`
-  const total = deploysPerDay.reduce((a, b) => a + b, 0)
+  const line = days.map((d, i) => `${i === 0 ? 'M' : 'L'}${x(i)},${y(d.count)}`).join(' ')
+  const area = `${line} L${x(days.length - 1)},${H - padBottom} L${x(0)},${H - padBottom} Z`
+  const total = days.reduce((s, d) => s + d.count, 0)
 
   return (
     <section className="rounded-2xl border border-line bg-surface p-5 lg:col-span-3">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h2 className="font-semibold">Déploiements des 7 derniers jours</h2>
-          <p className="mt-1 text-sm text-muted">{total} au total cette semaine</p>
+          <h2 className="font-semibold">Projets créés ces 7 derniers jours</h2>
+          <p className="mt-1 text-sm text-muted">{total === 0 ? 'Aucun projet cette semaine' : `${total} au total cette semaine`}</p>
         </div>
         <div className="text-right">
-          <p className="text-3xl font-semibold tabular-nums leading-none">{deploysPerDay[active]}</p>
-          <p className="mt-1 text-sm text-muted">{dayNames[active]}</p>
+          <p className="text-3xl font-semibold tabular-nums leading-none">{days[active].count}</p>
+          <p className="mt-1 text-sm text-muted">{days[active].name}</p>
         </div>
       </div>
 
@@ -125,7 +138,7 @@ function ActivityChart() {
         viewBox={`0 0 ${W} ${H}`}
         className="mt-4 h-auto w-full"
         role="img"
-        aria-label={`Déploiements par jour : ${deploysPerDay.map((v, i) => `${dayNames[i]} ${v}`).join(', ')}`}
+        aria-label={`Projets créés par jour : ${days.map((d) => `${d.name} ${d.count}`).join(', ')}`}
         onMouseLeave={() => setHover(null)}
       >
         <defs>
@@ -134,28 +147,26 @@ function ActivityChart() {
             <stop offset="100%" stopColor="var(--color-accent)" stopOpacity="0" />
           </linearGradient>
         </defs>
-        {[0, 5, 10].map((g) => (
-          <g key={g}>
-            <line x1={padX} x2={W - padX} y1={y(g)} y2={y(g)} stroke="var(--color-line)" strokeDasharray={g === 0 ? undefined : '3 5'} />
-          </g>
+        {[0, max / 2, max].map((g) => (
+          <line key={g} x1={padX} x2={W - padX} y1={y(g)} y2={y(g)} stroke="var(--color-line)" strokeDasharray={g === 0 ? undefined : '3 5'} />
         ))}
         <path d={area} fill="url(#area-fill)" />
         <path d={line} fill="none" stroke="var(--color-accent)" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
         <line x1={x(active)} x2={x(active)} y1={padTop} y2={H - padBottom} stroke="var(--color-accent)" strokeOpacity="0.35" />
-        <circle cx={x(active)} cy={y(deploysPerDay[active])} r="5.5" fill="var(--color-bg)" stroke="var(--color-accent-2)" strokeWidth="2.5" />
-        {deploysPerDay.map((_, i) => (
+        <circle cx={x(active)} cy={y(days[active].count)} r="5.5" fill="var(--color-bg)" stroke="var(--color-accent-2)" strokeWidth="2.5" />
+        {days.map((_, i) => (
           <rect key={i} x={x(i) - step / 2} y={0} width={step} height={H} fill="transparent" onMouseEnter={() => setHover(i)} />
         ))}
       </svg>
 
       <div className="relative mt-2 h-5 text-xs">
-        {dayLabels.map((d, i) => (
+        {days.map((d, i) => (
           <span
-            key={d}
+            key={i}
             className={`absolute -translate-x-1/2 transition-colors ${i === active ? 'text-ink' : 'text-muted'}`}
             style={{ left: `${(x(i) / W) * 100}%` }}
           >
-            {d}
+            {d.label}
           </span>
         ))}
       </div>
@@ -179,9 +190,9 @@ function LiveLogs() {
       <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
         <div className="flex items-center gap-2.5">
           <span className="h-2 w-2 animate-pulse rounded-full bg-amber-400" />
-          <h2 className="text-sm font-semibold">api-python</h2>
+          <h2 className="text-sm font-semibold">Exemple de build</h2>
         </div>
-        <span className="text-xs text-muted">Journal de build en direct</span>
+        <span className="text-xs text-muted">Démonstration</span>
       </div>
       <div className="flex h-[17.5rem] flex-col justify-end gap-1.5 overflow-hidden p-5 font-mono text-[12.5px] leading-relaxed" aria-live="off">
         {logLines.slice(0, n).map((l) => (
@@ -234,6 +245,12 @@ function SidebarContent({ user, onLogout }: { user: User; onLogout: () => void }
             </span>
           ),
         )}
+        {user.role === 'admin' && (
+          <Link to="/admin" className="mt-3 flex items-center gap-3 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2.5 text-sm font-medium text-ink transition hover:border-accent/60">
+            <Icon name="shield" />
+            Administration
+          </Link>
+        )}
       </nav>
 
       <div className="m-3 flex items-center gap-3 rounded-xl border border-line bg-surface p-3">
@@ -253,6 +270,120 @@ function SidebarContent({ user, onLogout }: { user: User; onLogout: () => void }
 }
 
 /* ------------------------------------------------------------------ */
+/*  Fenêtre « Nouveau déploiement »                                     */
+/* ------------------------------------------------------------------ */
+
+function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: (p: Project) => void }) {
+  const [values, setValues] = useState({ name: '', repo_url: '' })
+  const [errors, setErrors] = useState<Partial<Record<'name' | 'repo_url', string>>>({})
+  const [serverError, setServerError] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !loading && onClose()
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose, loading])
+
+  const update = (key: 'name' | 'repo_url') => (e: React.ChangeEvent<HTMLInputElement>) => {
+    setValues((v) => ({ ...v, [key]: e.target.value }))
+    if (errors[key]) setErrors((er) => ({ ...er, [key]: undefined }))
+  }
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault()
+    const name = values.name.trim().toLowerCase()
+    const repo = values.repo_url.trim()
+    const found: typeof errors = {}
+    if (name.length < 2 || name.length > 40 || !NAME_RE.test(name)) {
+      found.name = '2 à 40 caractères : minuscules, chiffres et tirets (pas au début ni à la fin).'
+    }
+    if (!GITHUB_RE.test(repo)) {
+      found.repo_url = 'Entrez un lien GitHub valide : https://github.com/utilisateur/depot'
+    }
+    setErrors(found)
+    if (Object.keys(found).length > 0) return
+
+    setLoading(true)
+    setServerError('')
+    try {
+      const project = await createProject({ name, repo_url: repo })
+      onCreated(project)
+    } catch (err) {
+      setServerError(err instanceof Error ? err.message : 'Une erreur est survenue.')
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-[60] grid place-items-center px-4">
+      <button aria-label="Fermer" className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => !loading && onClose()} />
+      <div role="dialog" aria-modal="true" aria-labelledby="new-title" className="relative w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-2xl">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 id="new-title" className="text-xl font-semibold tracking-tight">
+              Nouveau déploiement
+            </h2>
+            <p className="mt-1 text-sm text-muted">Donnez un nom à votre site et collez le lien de son dépôt GitHub.</p>
+          </div>
+          <button onClick={onClose} disabled={loading} aria-label="Fermer" className="rounded-lg p-1.5 text-muted transition hover:bg-surface-2 hover:text-ink">
+            <Icon name="x" />
+          </button>
+        </div>
+
+        <form onSubmit={onSubmit} noValidate className="mt-6 space-y-5">
+          <Field
+            id="project-name"
+            label="Nom du projet"
+            placeholder="mon-site"
+            autoComplete="off"
+            autoFocus
+            value={values.name}
+            onChange={update('name')}
+            error={errors.name}
+          />
+          <Field
+            id="project-repo"
+            label="Lien du dépôt GitHub"
+            placeholder="https://github.com/utilisateur/depot"
+            autoComplete="off"
+            inputMode="url"
+            value={values.repo_url}
+            onChange={update('repo_url')}
+            error={errors.repo_url}
+          />
+          {values.name.trim() && !errors.name && (
+            <p className="-mt-2 text-xs text-muted">
+              Adresse prévue : <span className="font-mono text-ink/80">{values.name.trim().toLowerCase()}.shipyard.app</span>
+            </p>
+          )}
+
+          {serverError && (
+            <p role="alert" className="rounded-xl border border-red-400/40 bg-red-400/10 px-4 py-3 text-sm text-red-300">
+              {serverError}
+            </p>
+          )}
+
+          <div className="flex justify-end gap-3 pt-1">
+            <button type="button" onClick={onClose} disabled={loading} className="rounded-xl border border-line px-4 py-2.5 text-sm transition hover:border-accent">
+              Annuler
+            </button>
+            <button
+              type="submit"
+              disabled={loading}
+              className="btn-shimmer flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold text-bg disabled:cursor-not-allowed disabled:opacity-70"
+            >
+              {loading && <span className="h-4 w-4 animate-spin rounded-full border-2 border-bg/30 border-t-bg" />}
+              {loading ? 'Création…' : 'Créer le projet'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
 /*  Page                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -264,22 +395,56 @@ export default function Dashboard() {
   const [drawer, setDrawer] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
+  const [projects, setProjects] = useState<Project[] | null>(null)
+  const [projectsError, setProjectsError] = useState('')
+  const [showNew, setShowNew] = useState(false)
+  const [toast, setToast] = useState('')
+  const [confirmId, setConfirmId] = useState<number | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const toastTimer = useRef<number | undefined>(undefined)
+
+  useEffect(() => () => window.clearTimeout(toastTimer.current), [])
 
   useEffect(() => {
     let cancelled = false
     setError('')
+    setProjectsError('')
     getMe()
-      .then((u) => !cancelled && setUser(u))
+      .then((u) => {
+        if (!cancelled) setUser(u)
+      })
       .catch((err) => {
         if (cancelled) return
         // Pas de badge (ou badge expiré) : retour à la connexion
         if (!getToken()) navigate('/login', { replace: true })
         else setError(err instanceof Error ? err.message : 'Une erreur est survenue.')
       })
+    getProjects()
+      .then((list) => {
+        if (!cancelled) setProjects(list)
+      })
+      .catch((err) => {
+        if (!cancelled && getToken()) setProjectsError(err instanceof Error ? err.message : 'Impossible de charger vos projets.')
+      })
     return () => {
       cancelled = true
     }
   }, [navigate, attempt])
+
+  // Tant qu'un projet est en attente ou en build, on rafraîchit la liste toutes les 3 secondes
+  const hasActive = projects?.some((p) => p.status === 'pending' || p.status === 'building') ?? false
+  useEffect(() => {
+    if (!hasActive) return
+    const id = window.setInterval(() => {
+      getProjects()
+        .then(setProjects)
+        .catch(() => {
+          // erreur passagère : on réessaiera au prochain tour
+        })
+    }, 3000)
+    return () => window.clearInterval(id)
+  }, [hasActive])
 
   useEffect(() => {
     if (!drawer) return
@@ -291,6 +456,34 @@ export default function Dashboard() {
   function onLogout() {
     logout()
     navigate('/', { replace: true })
+  }
+
+  function showToast(text: string) {
+    setToast(text)
+    window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(''), 3500)
+  }
+
+  function onCreated(p: Project) {
+    setProjects((list) => [p, ...(list ?? [])])
+    setShowNew(false)
+    setQuery('')
+    setFilter('all')
+    showToast(`« ${p.name} » a été ajouté à vos projets.`)
+  }
+
+  async function onDelete(id: number) {
+    setDeleting(true)
+    setActionError('')
+    try {
+      await deleteProject(id)
+      setProjects((list) => (list ?? []).filter((p) => p.id !== id))
+      setConfirmId(null)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Suppression impossible.')
+    } finally {
+      setDeleting(false)
+    }
   }
 
   if (error) {
@@ -314,30 +507,42 @@ export default function Dashboard() {
     )
   }
 
+  const list = projects ?? []
   const firstName = user.name.trim().split(/\s+/)[0]
   const q = query.trim().toLowerCase()
-  const visible = projects.filter(
-    (p) => (filter === 'all' || p.status === filter) && `${p.name} ${p.repo} ${p.stack}`.toLowerCase().includes(q),
+  const visible = list.filter(
+    (p) => (filter === 'all' || p.status === filter) && `${p.name} ${p.repo_url}`.toLowerCase().includes(q),
   )
-  const count = (s: Filter) => (s === 'all' ? projects.length : projects.filter((p) => p.status === s).length)
-  const totalDeploys = deploysPerDay.reduce((a, b) => a + b, 0)
+  const count = (s: Filter) => (s === 'all' ? list.length : list.filter((p) => p.status === s).length)
+  const days = lastSevenDays(list)
 
   const stats = [
-    { label: 'Projets', value: '3', note: '+1 cette semaine', data: [1, 1, 2, 2, 2, 3, 3], color: 'var(--color-accent-2)' },
-    { label: 'En ligne', value: '1', note: 'sur 3 projets', data: [0, 1, 1, 2, 1, 1, 1], color: 'var(--color-ok)' },
-    { label: 'Déploiements', value: String(totalDeploys), note: 'sur 7 jours', data: deploysPerDay, color: 'var(--color-accent)' },
-    { label: 'Durée moyenne de build', value: '48 s', note: '12 s de moins que la semaine passée', data: [71, 66, 62, 58, 55, 51, 48], color: 'var(--color-accent-2)' },
+    { label: 'Projets', value: count('all'), note: count('all') === 0 ? 'Aucun pour le moment' : 'au total' },
+    { label: 'En ligne', value: count('online'), note: `sur ${count('all')} projet${count('all') > 1 ? 's' : ''}` },
+    { label: 'En attente ou en build', value: count('pending') + count('building'), note: 'en cours de traitement' },
+    { label: 'En échec', value: count('failed'), note: count('failed') === 0 ? 'rien à corriger' : 'à examiner' },
   ]
 
   const filters: { id: Filter; label: string }[] = [
     { id: 'all', label: 'Tous' },
     { id: 'online', label: 'En ligne' },
+    { id: 'pending', label: 'En attente' },
     { id: 'building', label: 'En build' },
     { id: 'failed', label: 'En échec' },
   ]
 
+  const subtitle =
+    projects === null
+      ? 'Chargement de vos projets…'
+      : list.length === 0
+        ? 'Vous n’avez pas encore de projet. Créez le premier en quelques secondes.'
+        : `Vous avez ${list.length} projet${list.length > 1 ? 's' : ''}, dont ${count('online')} en ligne.`
+
   return (
     <div className="min-h-screen bg-bg text-ink">
+      {toast && <Toast title="Projet créé" message={toast} />}
+      {showNew && <NewProjectModal onClose={() => setShowNew(false)} onCreated={onCreated} />}
+
       {/* Barre latérale (ordinateur) */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 border-r border-line bg-bg lg:block">
         <SidebarContent user={user} onLogout={onLogout} />
@@ -378,9 +583,8 @@ export default function Dashboard() {
           </label>
 
           <button
-            disabled
-            title="Bientôt disponible"
-            className="btn-shimmer ml-auto flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-bg opacity-60"
+            onClick={() => setShowNew(true)}
+            className="btn-shimmer ml-auto flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-bg transition hover:-translate-y-0.5"
           >
             <Icon name="plus" className="h-4 w-4" />
             <span className="hidden sm:inline">Nouveau déploiement</span>
@@ -393,30 +597,33 @@ export default function Dashboard() {
           style={{ backgroundImage: 'radial-gradient(48rem 16rem at 65% -4%, color-mix(in oklab, var(--color-accent) 13%, transparent), transparent)' }}
         >
           <div className="mx-auto max-w-6xl">
-            <div className="flex flex-wrap items-end justify-between gap-3">
-              <div>
-                <h1 className="text-3xl font-semibold tracking-tight">Bonjour {firstName}</h1>
-                <p className="mt-2 text-muted">Un projet est en ligne et un build est en cours.</p>
-              </div>
-              <span className="rounded-full border border-line px-3 py-1 text-xs text-muted">Données de démonstration</span>
+            <div>
+              <h1 className="text-3xl font-semibold tracking-tight">Bonjour {firstName}</h1>
+              <p className="mt-2 text-muted">{subtitle}</p>
             </div>
+
+            {projectsError && (
+              <div role="alert" className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-400/40 bg-red-400/10 px-4 py-3 text-sm text-red-300">
+                <span>{projectsError}</span>
+                <button onClick={() => setAttempt((n) => n + 1)} className="rounded-lg border border-red-400/40 px-3 py-1.5 transition hover:bg-red-400/10">
+                  Réessayer
+                </button>
+              </div>
+            )}
 
             {/* Chiffres clés : un seul bandeau, pas quatre cartes identiques */}
             <dl className="mt-8 grid grid-cols-2 overflow-hidden rounded-2xl border border-line bg-surface lg:grid-cols-4">
               {stats.map((s, i) => (
                 <div key={s.label} className={`p-5 ${i % 2 === 1 ? 'border-l border-line' : ''} ${i > 1 ? 'border-t border-line lg:border-t-0' : ''} ${i > 0 ? 'lg:border-l' : ''}`}>
                   <dt className="text-sm text-muted">{s.label}</dt>
-                  <dd className="mt-2 flex items-end justify-between gap-2">
-                    <span className="whitespace-nowrap text-3xl font-semibold tabular-nums leading-none">{s.value}</span>
-                    <Spark data={s.data} color={s.color} />
-                  </dd>
+                  <dd className="mt-2 text-3xl font-semibold tabular-nums leading-none">{s.value}</dd>
                   <p className="mt-2 text-xs text-muted">{s.note}</p>
                 </div>
               ))}
             </dl>
 
             <div className="mt-6 grid gap-6 lg:grid-cols-5">
-              <ActivityChart />
+              <ActivityChart days={days} />
               <LiveLogs />
             </div>
 
@@ -440,7 +647,26 @@ export default function Dashboard() {
                 </div>
               </div>
 
-              {visible.length === 0 ? (
+              {actionError && (
+                <p role="alert" className="border-b border-line bg-red-400/10 px-5 py-3 text-sm text-red-300">
+                  {actionError}
+                </p>
+              )}
+
+              {projects === null && !projectsError ? (
+                <div className="grid place-items-center px-5 py-14">
+                  <span className="h-6 w-6 animate-spin rounded-full border-2 border-line border-t-accent" aria-label="Chargement des projets" />
+                </div>
+              ) : list.length === 0 ? (
+                <div className="px-5 py-14 text-center">
+                  <p className="font-medium">Aucun projet pour le moment</p>
+                  <p className="mt-1 text-sm text-muted">Collez le lien d’un dépôt GitHub pour créer votre premier déploiement.</p>
+                  <button onClick={() => setShowNew(true)} className="btn-shimmer mt-5 inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold text-bg">
+                    <Icon name="plus" className="h-4 w-4" />
+                    Nouveau déploiement
+                  </button>
+                </div>
+              ) : visible.length === 0 ? (
                 <div className="px-5 py-14 text-center">
                   <p className="font-medium">Aucun projet ne correspond à votre recherche</p>
                   <p className="mt-1 text-sm text-muted">Modifiez les mots saisis ou changez de filtre pour retrouver vos projets.</p>
@@ -461,20 +687,23 @@ export default function Dashboard() {
                       <tr className="border-b border-line">
                         <th className="px-5 py-3 font-normal">Projet</th>
                         <th className="px-5 py-3 font-normal">Statut</th>
-                        <th className="hidden px-5 py-3 font-normal md:table-cell">Adresse</th>
-                        <th className="hidden px-5 py-3 text-right font-normal lg:table-cell">Dernier déploiement</th>
+                        <th className="hidden px-5 py-3 font-normal md:table-cell">Adresse prévue</th>
+                        <th className="hidden px-5 py-3 font-normal lg:table-cell">Créé le</th>
+                        <th className="px-5 py-3 text-right font-normal">
+                          <span className="sr-only">Actions</span>
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line">
                       {visible.map((p) => {
-                        const s = statusInfo[p.status]
+                        const s = statusInfo[p.status] ?? statusInfo.pending
                         return (
-                          <tr key={p.name} className="transition hover:bg-surface-2/50">
+                          <tr key={p.id} className="transition hover:bg-surface-2/50">
                             <td className="px-5 py-4">
                               <p className="font-medium">{p.name}</p>
-                              <p className="mt-0.5 text-xs text-muted">
-                                {p.repo}, {p.stack}
-                              </p>
+                              <a href={p.repo_url} target="_blank" rel="noreferrer noopener" className="mt-0.5 block text-xs text-muted underline-offset-4 hover:text-ink hover:underline">
+                                {repoLabel(p.repo_url)}
+                              </a>
                             </td>
                             <td className="px-5 py-4">
                               <span className={`inline-flex items-center gap-2 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs ${s.pill}`}>
@@ -482,8 +711,37 @@ export default function Dashboard() {
                                 {s.label}
                               </span>
                             </td>
-                            <td className="hidden px-5 py-4 font-mono text-[13px] text-muted md:table-cell">{p.url}</td>
-                            <td className="hidden px-5 py-4 text-right text-muted lg:table-cell">{p.when}</td>
+                            <td className="hidden px-5 py-4 font-mono text-[13px] text-muted md:table-cell">{p.name}.shipyard.app</td>
+                            <td className="hidden whitespace-nowrap px-5 py-4 text-muted lg:table-cell">
+                              {new Date(p.created_at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })}
+                            </td>
+                            <td className="px-5 py-4 text-right">
+                              {confirmId === p.id ? (
+                                <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                                  <button
+                                    onClick={() => onDelete(p.id)}
+                                    disabled={deleting}
+                                    className="rounded-lg border border-red-400/50 bg-red-400/10 px-3 py-1.5 text-xs text-red-300 transition hover:bg-red-400/20 disabled:opacity-60"
+                                  >
+                                    {deleting ? 'Suppression…' : 'Confirmer'}
+                                  </button>
+                                  <button onClick={() => setConfirmId(null)} disabled={deleting} className="rounded-lg border border-line px-3 py-1.5 text-xs text-muted transition hover:text-ink">
+                                    Annuler
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  onClick={() => {
+                                    setActionError('')
+                                    setConfirmId(p.id)
+                                  }}
+                                  className="rounded-lg border border-line px-3 py-1.5 text-xs text-muted transition hover:border-red-400/50 hover:text-red-300"
+                                  aria-label={`Supprimer le projet ${p.name}`}
+                                >
+                                  Supprimer
+                                </button>
+                              )}
+                            </td>
                           </tr>
                         )
                       })}

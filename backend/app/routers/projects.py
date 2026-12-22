@@ -1,5 +1,3 @@
-#Ce fichier contient les routes API qui permettent à un utilisateur connecté de gérer ses propres projets.
-#Tu as défini trois opérations : créer, lister et supprimer.
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -7,12 +5,13 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_current_user
-from ..models import Project, User
+from ..models import Deployment, Project, User
 from ..schemas import ProjectCreate, ProjectOut
+from ..worker import deploy_project
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
-#Créer un projet : POST /projects
+
 @router.post("", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
 def create_project(
     data: ProjectCreate,
@@ -29,12 +28,25 @@ def create_project(
     except IntegrityError:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "Vous avez déjà un projet avec ce nom.")
+
+    # On note la tentative de déploiement, puis on la confie au worker
+    deployment = Deployment(project_id=project.id)
+    db.add(deployment)
+    db.commit()
+    try:
+        deploy_project.delay(deployment.id)  # répond tout de suite, le worker fait le travail
+    except Exception:
+        # Redis ou le worker indisponible : le projet reste, mais en échec
+        deployment.status = "failed"
+        deployment.logs = "Impossible d'envoyer le déploiement : le service de tâches est indisponible.\n"
+        project.status = "failed"
+        db.commit()
+
     db.refresh(project)
     return project
 
 
 @router.get("", response_model=list[ProjectOut])
-#Lister ses projets
 def my_projects(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """Les projets de l'utilisateur connecté (et seulement les siens)."""
     return db.scalars(

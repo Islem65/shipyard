@@ -8,13 +8,14 @@ from typing import Sequence, Union
 
 import sqlalchemy as sa
 from alembic import op
-
+#revision = "0001" : identifiant unique de cette migration.
 revision: str = "0001"
+#down_revision = None : signifie qu'il n'existe aucune migration précédente. C'est donc la première migration.
 down_revision: Union[str, None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
-
+#C'est la fonction qui contient les modifications à appliquer à PostgreSQL.
 def upgrade() -> None:
     op.create_table(
         "users",
@@ -41,7 +42,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_projects_user_id", "projects", ["user_id"])
 
-
+#pgrade() ajoute ou modifie, tandis que downgrade() annule ces changements.
 def downgrade() -> None:
     op.drop_table("projects")
     op.drop_table("users")

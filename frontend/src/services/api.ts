@@ -149,3 +149,28 @@ export async function setUserRole(id: number, role: Role): Promise<User> {
 export async function deleteUser(id: number): Promise<void> {
   await authFetch(`/admin/users/${id}`, { method: 'DELETE' })
 }
+
+// --- Projets (sites partagés) de l'utilisateur connecté ---
+export type ProjectStatus = 'pending' | 'building' | 'online' | 'failed'
+export type Project = {
+  id: number
+  name: string
+  repo_url: string
+  status: ProjectStatus
+  created_at: string
+}
+
+export async function getProjects(): Promise<Project[]> {
+  const res = await authFetch('/projects')
+  return res.json()
+}
+
+// Le backend renvoie 409 si le nom est déjà pris par cet utilisateur
+export async function createProject(data: { name: string; repo_url: string }): Promise<Project> {
+  const res = await authFetch('/projects', { method: 'POST', body: JSON.stringify(data) })
+  return res.json()
+}
+
+export async function deleteProject(id: number): Promise<void> {
+  await authFetch(`/projects/${id}`, { method: 'DELETE' })
+}
